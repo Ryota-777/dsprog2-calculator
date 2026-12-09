@@ -23,5 +23,5 @@
 
 ```bash
 uv sync
-uv run flet run
+uv run flet run src/main.py
 ```
