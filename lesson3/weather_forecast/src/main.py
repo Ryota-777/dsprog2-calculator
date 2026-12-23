@@ -384,6 +384,11 @@ def main(page: ft.Page):
             return
         i = max(0, min(i, len(rdr.frames) - 1))
         radar_state["index"] = i
+        if not rdr.ready(i):
+            radar_time.value = radar.time_label(rdr.frames[i]["validtime"])
+            radar_kind.value = "読み込み中…"
+            radar_slider.value = i
+            page.update()
         png = rdr.png(i)                      # まだなら気象庁から取ってきて作る
         if radar_state["index"] != i:         # 待っている間に別の時刻が選ばれた
             return
@@ -400,17 +405,14 @@ def main(page: ft.Page):
         radar_state["playing"] = False
         play_button.icon = ft.Icons.PLAY_ARROW
         play_button.tooltip = "再生"
+        play_status.value = "⏸ 停止中"
+        play_status.color = "#607D8B"
 
     def play_loop():
-        """動画のように、時刻を進めて最後まで行ったら最初に戻る（準備できた画像だけを使う）"""
+        """動画のように、1コマずつ順番に進めて、最後まで行ったら最初に戻る"""
         while radar_state["playing"]:
-            n = len(rdr.frames)
-            i = radar_state["index"]
-            for step in range(1, n + 1):              # 次の「準備できている」時刻を探す
-                cand = (i + step) % n
-                if rdr.ready(cand):
-                    break
-            show_frame(cand)
+            nxt = (radar_state["index"] + 1) % len(rdr.frames)
+            show_frame(nxt)                           # 準備がまだなら、ここで取ってくる
             time.sleep(float(speed_picker.value))
 
     def on_play(e):
@@ -423,6 +425,8 @@ def main(page: ft.Page):
             radar_state["playing"] = True
             play_button.icon = ft.Icons.PAUSE
             play_button.tooltip = "一時停止"
+            play_status.value = "▶ 再生中"
+            play_status.color = "#2E7D32"
             page.update()
             page.run_thread(play_loop)
 
@@ -440,8 +444,14 @@ def main(page: ft.Page):
                                 on_click=lambda e: jump(radar_state["index"] + 1))
     now_button = ft.OutlinedButton("現在", icon=ft.Icons.MY_LOCATION,
                                    on_click=lambda e: jump(rdr.latest_index()))
-    time_picker = ft.Dropdown(label="時刻を選ぶ", width=200, options=[],
-                              on_select=lambda e: jump(int(e.control.value)))
+    def on_pick_time(e):
+        i = int(e.control.value)
+        if i != radar_state["index"]:          # プログラムが値を書き換えただけのときは無視
+            jump(i)
+
+    time_picker = ft.Dropdown(label="時刻を選ぶ", width=200, options=[], on_select=on_pick_time)
+    play_status = ft.Text("⏸ 停止中", size=13, weight=ft.FontWeight.BOLD, color="#607D8B")
+    radar_progress = ft.ProgressBar(width=RADAR_W, value=0, visible=False)
     speed_picker = ft.Dropdown(
         label="再生速度", width=120, value="0.15",
         options=[ft.dropdown.Option(key="0.4", text="ゆっくり"),
@@ -453,10 +463,11 @@ def main(page: ft.Page):
         [
             radar_view,
             ft.Column([radar_slider, slider_marks], spacing=0),
+            radar_progress,
             ft.Row([first_button, prev_button, play_button, next_button, now_button,
                     time_picker, speed_picker],
                    vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=4),
-            radar_note,
+            ft.Row([play_status, radar_note], spacing=16),
         ],
         visible=False,
     )
@@ -465,16 +476,19 @@ def main(page: ft.Page):
         """全部の時刻の画像を先に作っておく（現在に近い時刻から順に）"""
         latest = rdr.latest_index()
         order = sorted(range(len(rdr.frames)), key=lambda i: abs(i - latest))
-        for k, i in enumerate(order, 1):
-            if rdr.ready(i):
-                continue
+        todo = [i for i in order if not rdr.ready(i)]
+        if not todo:
+            return
+        radar_progress.visible = True
+        for k, i in enumerate(todo, 1):
             try:
                 rdr.png(i)
             except Exception:
                 pass
-            if k % 6 == 0:
-                radar_note.value = f"画像を準備中… {k}/{len(order)}"
-                page.update()
+            radar_progress.value = k / len(todo)
+            radar_note.value = f"画像を準備中… {k}/{len(todo)}（準備中も操作できます）"
+            page.update()
+        radar_progress.visible = False
 
     def update_radar():
         """最新の時刻一覧を取り直して、画面のスライダーや一覧を作り直す"""
