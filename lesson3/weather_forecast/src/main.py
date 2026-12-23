@@ -214,12 +214,52 @@ def japan_map(on_pref_click):
 
     canvas = cv.Canvas(fills + lines + [box], width=JAPAN_MAP["width"], height=JAPAN_MAP["height"])
 
+    # カーソルを合わせたときに出す県名のラベル
+    hover_text = ft.Text("", size=18, weight=ft.FontWeight.BOLD)
+    hover_label = ft.Container(
+        content=hover_text,
+        padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+        border_radius=8,
+        bgcolor="#FFFFFF",
+        border=ft.Border.all(2, "#E65100"),
+        visible=False,
+    )
+
     def on_tap(e):
         code = find_pref(prefs, e.local_position.x, e.local_position.y)
         if code:
             on_pref_click(code)
 
-    view = ft.GestureDetector(content=canvas, on_tap_down=on_tap, mouse_cursor=ft.MouseCursor.CLICK)
+    def on_hover(e):
+        x, y = e.local_position.x, e.local_position.y
+        code = find_pref(prefs, x, y)
+        if code is None:
+            if hover_label.visible:
+                hover_label.visible = False
+                hover_label.update()
+            return
+        info = prefs[code]
+        icon = WEATHER_GROUP.get(info.get("today", "")[:1], ("", ""))[0]
+        hover_text.value = f"{info['name']} {icon}".strip()
+        # カーソルの右上に出す（右端では左側に出す）
+        hover_label.left = x + 14 if x < JAPAN_MAP["width"] - 160 else x - 160
+        hover_label.top = max(y - 44, 0)
+        hover_label.visible = True
+        hover_label.update()
+
+    def on_exit(e):
+        hover_label.visible = False
+        hover_label.update()
+
+    detector = ft.GestureDetector(
+        content=canvas,
+        on_tap_down=on_tap,
+        on_hover=on_hover,
+        on_exit=on_exit,
+        hover_interval=40,
+        mouse_cursor=ft.MouseCursor.CLICK,
+    )
+    view = ft.Stack([detector, hover_label], width=JAPAN_MAP["width"], height=JAPAN_MAP["height"])
     return view, canvas, prefs
 
 
@@ -236,7 +276,7 @@ def main(page: ft.Page):
     page.title = "天気予報アプリ"
     page.padding = 20
     page.scroll = ft.ScrollMode.AUTO
-    page.window.width = 1300
+    page.window.width = 820
     page.window.height = 900
 
     offices = fetch_offices()
@@ -260,7 +300,7 @@ def main(page: ft.Page):
         show(code)
 
     map_view, canvas, prefs = japan_map(on_pref_click)
-    map_note = ft.Text("全国の今日の天気（県をクリックすると週間予報に切り替わります）", size=12)
+    map_note = ft.Text("", size=12)
 
     def show(code):
         status.value = "読み込み中…"
@@ -285,7 +325,24 @@ def main(page: ft.Page):
             results = list(pool.map(fetch_today_code, codes))
         for code, weather_code in zip(codes, results):
             prefs[code]["fill"].paint = fill_paint(TILE_COLOR.get(weather_code[:1], "#EEEEEE"))
+            prefs[code]["today"] = weather_code
+        map_note.value = "全国の今日の天気（県にカーソルを合わせると県名、クリックで週間予報）"
         page.update()
+
+    map_loaded = False
+
+    def on_mode_change(e):
+        """「週間予報」と「全国地図モード」を切り替える"""
+        nonlocal map_loaded
+        map_mode = e.control.selected[0] == "map"
+        map_panel.visible = map_mode
+        page.window.width = 1340 if map_mode else 820
+        page.update()
+        if map_mode and not map_loaded:   # 地図は初めて開いたときだけ読み込む
+            map_note.value = "全国の天気を読み込み中…"
+            page.update()
+            load_map()
+            map_loaded = True
 
     def on_pick(e):
         show(e.control.value)
@@ -299,14 +356,22 @@ def main(page: ft.Page):
         on_select=on_pick,
     )
 
-    left = ft.Column([map_note, map_legend(), map_view])
+    mode = ft.SegmentedButton(
+        segments=[
+            ft.Segment(value="week", label=ft.Text("週間予報")),
+            ft.Segment(value="map", label=ft.Text("全国地図モード")),
+        ],
+        selected=["week"],
+        on_change=on_mode_change,
+    )
+
+    map_panel = ft.Column([map_note, map_legend(), map_view], visible=False)
     right = ft.Column([dropdown, character, status, cards])
     page.add(
-        title,
-        ft.Row([left, right], vertical_alignment=ft.CrossAxisAlignment.START, spacing=30),
+        ft.Row([title, mode], spacing=30, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+        ft.Row([map_panel, right], vertical_alignment=ft.CrossAxisAlignment.START, spacing=30),
     )
     show("130000")  # 最初は東京都を表示
-    load_map()
 
 
 if __name__ == "__main__":
