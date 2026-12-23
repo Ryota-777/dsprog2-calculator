@@ -185,29 +185,41 @@ def to_png(img):
     return buf.getvalue()
 
 
+def frame_key(f):
+    return (f["source"], f["basetime"], f["member"], f["validtime"])
+
+
 class Radar:
     """時刻の一覧と、時刻ごとの画像を覚えておく"""
 
     def __init__(self, japan_map):
         self.base, self.lines = base_layers(japan_map)
         self.frames = []
-        self._png = {}
+        self._png = {}            # frame_key -> PNG
 
     def preview_png(self):
         return to_png(Image.alpha_composite(self.base, self.lines))
 
     def refresh(self):
-        """最新の時刻一覧を取り直す（画像は必要になったときに作る）"""
-        self.frames = fetch_frames()
-        self._png.clear()
+        """最新の時刻一覧を取り直す。前に作った画像で、まだ使うものは残しておく"""
+        frames = fetch_frames()
+        keep = {frame_key(f) for f in frames}
+        self._png = {k: v for k, v in self._png.items() if k in keep}
+        self.frames = frames
 
     def latest_index(self):
         """観測の最新（予報ではない最後）の位置"""
         return max(i for i, f in enumerate(self.frames) if not f["forecast"])
 
+    def ready(self, i):
+        """i番目の画像がもう作ってあるか"""
+        return frame_key(self.frames[i]) in self._png
+
     def png(self, i):
         """i番目の時刻の画像（背景＋雨雲＋県境）。一度作ったら覚えておく"""
-        if i not in self._png:
-            img = Image.alpha_composite(self.base, radar_layer(self.frames[i]))
-            self._png[i] = to_png(Image.alpha_composite(img, self.lines))
-        return self._png[i]
+        f = self.frames[i]
+        key = frame_key(f)
+        if key not in self._png:
+            img = Image.alpha_composite(self.base, radar_layer(f))
+            self._png[key] = to_png(Image.alpha_composite(img, self.lines))
+        return self._png[key]
