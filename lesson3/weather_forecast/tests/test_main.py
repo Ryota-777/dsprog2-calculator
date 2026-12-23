@@ -67,12 +67,13 @@ def test_radar_frame(monkeypatch):
 
     import radar
 
-    def fake_tile(basetime, validtime, x, y):
+    def fake_tile(frame, x, y):
         return Image.new("RGBA", (256, 256), (255, 40, 0, 255))   # 全部「強い雨」の色
 
     monkeypatch.setattr(radar, "fetch_tile", fake_tile)
     r = radar.Radar(main.JAPAN_MAP)
-    r.frames = [{"basetime": "20261223014000", "validtime": "20261223014000", "forecast": False}]
+    r.frames = [{"basetime": "20261223014000", "validtime": "20261223014000", "member": "none",
+                 "source": "nowc", "forecast": False}]
     img = Image.open(io.BytesIO(r.png(0)))
     assert img.size == (radar.WIDTH * radar.SCALE, radar.HEIGHT * radar.SCALE)
     assert radar.time_label("20261223014000") == "12月23日 10時40分"

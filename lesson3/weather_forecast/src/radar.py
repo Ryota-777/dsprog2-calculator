@@ -10,17 +10,25 @@ import requests
 from PIL import Image, ImageDraw
 
 ASSETS = Path(__file__).parent / "assets"
-TIMES_PAST_URL = "https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N1.json"    # 過去3時間
-TIMES_FCST_URL = "https://www.jma.go.jp/bosai/jmatile/data/nowc/targetTimes_N2.json"    # 1時間先まで
-TILE_URL = ("https://www.jma.go.jp/bosai/jmatile/data/nowc/"
-            "{basetime}/none/{validtime}/surf/hrpns/{z}/{x}/{y}.png")
+JMATILE = "https://www.jma.go.jp/bosai/jmatile/data"
+# 雨雲の動き（降水ナウキャスト）：過去3時間〜1時間先、5分おき
+NOWC_PAST_URL = JMATILE + "/nowc/targetTimes_N1.json"
+NOWC_FCST_URL = JMATILE + "/nowc/targetTimes_N2.json"
+# 今後の雨（解析雨量・降水短時間予報）：過去12時間（30分おき）〜15時間先（1時間おき）
+RASRF_URL = JMATILE + "/rasrf/targetTimes.json"
+TILE_URLS = {
+    "nowc": JMATILE + "/nowc/{basetime}/none/{validtime}/surf/hrpns/{z}/{x}/{y}.png",
+    "rasrf": JMATILE + "/rasrf/{basetime}/{member}/{validtime}/surf/rasrf/{z}/{x}/{y}.png",
+}
+KIND_NAME = {"nowc": "雨雲の動き", "rasrf": "1時間雨量"}
 
-ZOOM = 5                          # 地図タイルのズームレベル（5なら日本付近が4×3枚）
-TILES_X = range(26, 30)
-TILES_Y = range(11, 14)
+# 地図タイルのズームレベル。気象庁の雨雲の画像は 4・6・8 などの偶数レベルにだけ中身がある
+ZOOM = 6
+TILES_X = range(53, 59)           # 日本付近を 6×6 枚で覆う
+TILES_Y = range(22, 28)
 LON_MIN, LON_MAX = 119.0, 150.0   # 切り取る範囲（韓国・中国の海岸も入るように）
 LAT_MIN, LAT_MAX = 22.5, 47.0
-SCALE = 2                         # 線をくっきりさせるため2倍の大きさで描く
+SCALE = 1
 
 # 色（tenki.jp のような暗い地図）
 SEA = "#36434D"
@@ -56,16 +64,37 @@ WIDTH, HEIGHT = CROP[2] - CROP[0], CROP[3] - CROP[1]     # 元の大きさ（画
 
 # ---------------- 時刻 ----------------
 
+def _frame(t, source, forecast, member="none"):
+    return {"basetime": t["basetime"], "validtime": t["validtime"], "member": t.get("member", member),
+            "source": source, "forecast": forecast}
+
+
 def fetch_frames():
-    """過去3時間と1時間先までの時刻を、古い順に返す
-    -> [{"basetime": ..., "validtime": ..., "forecast": bool}, ...]"""
-    past = requests.get(TIMES_PAST_URL, timeout=10).json()
-    fcst = requests.get(TIMES_FCST_URL, timeout=10).json()
-    frames = [{"basetime": t["basetime"], "validtime": t["validtime"], "forecast": False}
-              for t in reversed(past)]
-    frames += [{"basetime": t["basetime"], "validtime": t["validtime"], "forecast": True}
-               for t in sorted(fcst, key=lambda t: t["validtime"])]
-    return frames
+    """表示する時刻を、古い順に並べて返す
+      12時間前〜3時間前 : 今後の雨（30分おき）
+      3時間前〜1時間先  : 雨雲の動き（10分おき）
+      1時間先〜15時間先 : 今後の雨（1時間おき）"""
+    past = requests.get(NOWC_PAST_URL, timeout=10).json()          # 新しい順
+    fcst = sorted(requests.get(NOWC_FCST_URL, timeout=10).json(), key=lambda t: t["validtime"])
+    nowc = [_frame(t, "nowc", False) for t in reversed(past[::2])]   # 10分おき（最新は必ず入る）
+    nowc += [_frame(t, "nowc", True) for t in fcst[1::2]]            # 10分後〜60分後
+
+    before, after = [], []
+    try:
+        ras = [t for t in requests.get(RASRF_URL, timeout=10).json() if "rasrf" in t["elements"]]
+        seen = {}
+        for t in ras:                     # 同じ時刻が複数あるときは、新しい発表を使う
+            v = t["validtime"]
+            if v not in seen or t["basetime"] > seen[v]["basetime"]:
+                seen[v] = t
+        for v, t in sorted(seen.items()):
+            if t["basetime"] == v and v < nowc[0]["validtime"]:
+                before.append(_frame(t, "rasrf", False))
+            elif t["basetime"] != v and v > nowc[-1]["validtime"]:
+                after.append(_frame(t, "rasrf", True))
+    except Exception:
+        pass                              # 取れなかったら、雨雲の動きだけ表示する
+    return before + nowc + after
 
 
 def to_jst(validtime):
@@ -86,10 +115,10 @@ def short_label(validtime):
 
 # ---------------- 雨雲の画像 ----------------
 
-def fetch_tile(basetime, validtime, x, y):
-    key = (basetime, validtime, x, y)
+def fetch_tile(frame, x, y):
+    key = (frame["source"], frame["basetime"], frame["member"], frame["validtime"], x, y)
     if key not in _tile_cache:
-        url = TILE_URL.format(basetime=basetime, validtime=validtime, z=ZOOM, x=x, y=y)
+        url = TILE_URLS[frame["source"]].format(z=ZOOM, x=x, y=y, **frame)
         res = requests.get(url, timeout=10)
         res.raise_for_status()
         _tile_cache[key] = Image.open(io.BytesIO(res.content)).convert("RGBA")
@@ -100,11 +129,14 @@ def radar_layer(frame):
     """ある時刻の雨雲の画像（切り取って SCALE 倍にしたもの）"""
     mosaic = Image.new("RGBA", (256 * len(TILES_X), 256 * len(TILES_Y)), (0, 0, 0, 0))
     jobs = [(x, y) for x in TILES_X for y in TILES_Y]
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        tiles = list(pool.map(lambda xy: fetch_tile(frame["basetime"], frame["validtime"], *xy), jobs))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        tiles = list(pool.map(lambda xy: fetch_tile(frame, *xy), jobs))
     for (x, y), tile in zip(jobs, tiles):
         mosaic.paste(tile, ((x - TILES_X.start) * 256, (y - TILES_Y.start) * 256))
-    return mosaic.crop(CROP).resize((WIDTH * SCALE, HEIGHT * SCALE), Image.NEAREST)
+    layer = mosaic.crop(CROP)
+    if SCALE != 1:
+        layer = layer.resize((WIDTH * SCALE, HEIGHT * SCALE), Image.NEAREST)
+    return layer
 
 
 # ---------------- 背景の地図 ----------------
@@ -143,7 +175,7 @@ def base_layers(japan_map):
     for ring in japan_lonlat_rings(japan_map):
         pts = [to_img_px(lon, lat) for lon, lat in ring]
         db.polygon(pts, fill=JAPAN)
-        dl.line(pts + [pts[0]], fill=BORDER, width=1)
+        dl.line(pts + [pts[0]], fill=BORDER, width=2)
     return base, lines
 
 

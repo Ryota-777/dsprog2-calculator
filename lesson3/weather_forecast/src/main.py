@@ -349,8 +349,9 @@ def main(page: ft.Page):
         bgcolor="#E65100", padding=ft.Padding.symmetric(horizontal=6, vertical=2),
         border_radius=4, visible=False,
     )
+    radar_kind = ft.Text("", size=12, color="#CFD8DC")
     time_badge = ft.Container(
-        content=ft.Row([radar_time, radar_fcst_tag], spacing=8, tight=True),
+        content=ft.Row([radar_time, radar_fcst_tag, radar_kind], spacing=8, tight=True),
         bgcolor="#DD111111", padding=ft.Padding.symmetric(horizontal=12, vertical=6),
         border_radius=6, left=10, top=10,
     )
@@ -389,6 +390,7 @@ def main(page: ft.Page):
         radar_image.src = png
         radar_time.value = radar.time_label(f["validtime"])
         radar_fcst_tag.visible = f["forecast"]
+        radar_kind.value = radar.KIND_NAME[f["source"]]
         radar_slider.value = i
         time_picker.value = str(i)
         page.update()
@@ -423,12 +425,12 @@ def main(page: ft.Page):
         show_frame(i)
 
     radar_slider.on_change = lambda e: jump(int(e.control.value))
-    first_button = ft.IconButton(icon=ft.Icons.SKIP_PREVIOUS, tooltip="3時間前",
+    first_button = ft.IconButton(icon=ft.Icons.SKIP_PREVIOUS, tooltip="いちばん前へ",
                                  on_click=lambda e: jump(0))
-    prev_button = ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="5分前",
+    prev_button = ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="前の時刻",
                                 on_click=lambda e: jump(radar_state["index"] - 1))
     play_button = ft.IconButton(icon=ft.Icons.PLAY_ARROW, tooltip="再生", on_click=on_play)
-    next_button = ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="5分後",
+    next_button = ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="次の時刻",
                                 on_click=lambda e: jump(radar_state["index"] + 1))
     now_button = ft.OutlinedButton("現在", icon=ft.Icons.MY_LOCATION,
                                    on_click=lambda e: jump(rdr.latest_index()))
@@ -458,7 +460,7 @@ def main(page: ft.Page):
                 pass
             if k % 6 == 0 or k == n:
                 radar_note.value = f"画像を準備中… {k}/{n}" if k < n else \
-                    "過去3時間〜1時間先（5分おき）。スライダー・ボタン・時刻の一覧で時間を選べます"
+                    "約12時間前〜15時間先。スライダー・ボタン・時刻の一覧で時間を選べます"
                 page.update()
 
     def load_radar():
@@ -476,9 +478,9 @@ def main(page: ft.Page):
         time_picker.options = [ft.dropdown.Option(key=str(i), text=frame_text(i)) for i in range(n)]
         latest = rdr.latest_index()
         slider_marks.controls = [
-            ft.Text("3時間前", size=11, left=0),
+            ft.Text(radar.short_label(rdr.frames[0]["validtime"]), size=11, left=0),
             ft.Text("現在", size=11, weight=ft.FontWeight.BOLD, left=RADAR_W * latest / (n - 1) - 12),
-            ft.Text("1時間後", size=11, right=0),
+            ft.Text(radar.short_label(rdr.frames[-1]["validtime"]), size=11, right=0),
         ]
         try:
             show_frame(latest)                   # 最新の観測を表示
