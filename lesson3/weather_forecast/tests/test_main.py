@@ -45,3 +45,15 @@ def test_fetch_week(monkeypatch):
     assert area_name == "東京地方"
     assert len(days) == 7
     assert days[1] == {"date": "2026-12-24", "code": "201", "pop": "10", "min": "3", "max": "10"}
+
+
+def test_find_pref():
+    """地図の各都道府県の中の点をクリックすると、その県の地域コードになるか"""
+    prefs = {
+        p["code"]: {"rings": [main.ring_points(r) for r in p["rings"]]}
+        for p in main.JAPAN_MAP["prefs"]
+    }
+    for p in main.JAPAN_MAP["prefs"]:
+        x, y = p["label"]
+        assert main.find_pref(prefs, x, y) == p["code"], p["name"]
+    assert main.find_pref(prefs, 5, 5) is None   # 海の上

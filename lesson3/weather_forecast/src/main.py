@@ -1,8 +1,10 @@
 import datetime
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import flet as ft
+import flet.canvas as cv
 import requests
 
 AREA_URL = "https://www.jma.go.jp/bosai/common/const/area.json"
@@ -41,35 +43,11 @@ CHARACTER = {
     "4": ("sora_snowy.png", "雪だ！あったかくして出かけてね⛄"),
 }
 
-# 全国地図（タイルグリッドマップ）：都道府県 -> (地域コード, 列, 行)
-# 1県を1マスにして、日本の形になるように並べている
-JAPAN_TILES = {
-    "北海道": ("016000", 12, 0),
-    "青森": ("020000", 12, 1),
-    "秋田": ("050000", 11, 2), "岩手": ("030000", 12, 2),
-    "山形": ("060000", 11, 3), "宮城": ("040000", 12, 3),
-    "石川": ("170000", 8, 4), "富山": ("160000", 9, 4), "新潟": ("150000", 10, 4),
-    "福島": ("070000", 11, 4),
-    "福井": ("180000", 7, 5), "岐阜": ("210000", 8, 5), "長野": ("200000", 9, 5),
-    "群馬": ("100000", 10, 5), "栃木": ("090000", 11, 5), "茨城": ("080000", 12, 5),
-    "島根": ("320000", 3, 6), "鳥取": ("310000", 4, 6), "兵庫": ("280000", 5, 6),
-    "京都": ("260000", 6, 6), "滋賀": ("250000", 7, 6), "愛知": ("230000", 8, 6),
-    "山梨": ("190000", 9, 6), "埼玉": ("110000", 10, 6), "東京": ("130000", 11, 6),
-    "千葉": ("120000", 12, 6),
-    "山口": ("350000", 2, 7), "広島": ("340000", 3, 7), "岡山": ("330000", 4, 7),
-    "大阪": ("270000", 5, 7), "奈良": ("290000", 6, 7), "三重": ("240000", 7, 7),
-    "静岡": ("220000", 8, 7), "神奈川": ("140000", 11, 7),
-    "長崎": ("420000", 0, 8), "佐賀": ("410000", 1, 8), "福岡": ("400000", 2, 8),
-    "愛媛": ("380000", 3, 8), "香川": ("370000", 4, 8), "和歌山": ("300000", 5, 8),
-    "熊本": ("430000", 1, 9), "大分": ("440000", 2, 9), "高知": ("390000", 3, 9),
-    "徳島": ("360000", 4, 9),
-    "鹿児島": ("460100", 1, 10), "宮崎": ("450000", 2, 10),
-    "沖縄": ("471000", 0, 11),
-}
-TILE = 46   # マスの大きさ
-GAP = 3     # マスのすき間
+# 全国地図：都道府県の境界線を画面の座標にしたデータ（tools/build_map.py で作成）
+# 元データ：dataofjapan/land（https://github.com/dataofjapan/land）
+JAPAN_MAP = json.loads((Path(__file__).parent / "assets" / "japan_map.json").read_text(encoding="utf-8"))
 
-# 地図のマスの色（天気コードの1桁目）
+# 地図の色（天気コードの1桁目）
 TILE_COLOR = {"1": "#FFE082", "2": "#CFD8DC", "3": "#90CAF9", "4": "#FFFFFF"}
 
 _forecast_cache = {}  # 同じ地域を何度も取りに行かないように覚えておく
@@ -173,42 +151,85 @@ def update_character(image, speech, weather_code):
     speech.value = f"そらまる「{message}」"
 
 
-def japan_map(on_tile_click):
-    """全国地図（都道府県のマスを並べたもの）を作る"""
-    tiles = {}
-    for name, (code, col, row) in JAPAN_TILES.items():
-        mark = ft.Text("…", size=14)
-        tile = ft.Container(
-            content=ft.Column(
-                [ft.Text(name, size=10, weight=ft.FontWeight.BOLD), mark],
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                alignment=ft.MainAxisAlignment.CENTER,
-                spacing=0,
-            ),
-            left=col * (TILE + GAP),
-            top=row * (TILE + GAP),
-            width=TILE,
-            height=TILE,
-            border_radius=6,
-            bgcolor="#EEEEEE",
-            border=ft.Border.all(1, "#B0BEC5"),
-            tooltip=name,
-            on_click=lambda e, c=code: on_tile_click(c),
-        )
-        tiles[code] = (tile, mark)
-    stack = ft.Stack(
-        [tile for tile, _ in tiles.values()],
-        width=13 * (TILE + GAP),
-        height=12 * (TILE + GAP),
-    )
-    return stack, tiles
+def ring_points(flat):
+    """[x1, y1, x2, y2, ...] を [(x1, y1), (x2, y2), ...] にする"""
+    return list(zip(flat[0::2], flat[1::2]))
 
 
-def paint_tile(tile, mark, weather_code):
-    """地図のマスを、今日の天気の色とアイコンにする"""
-    group = weather_code[:1]
-    tile.bgcolor = TILE_COLOR.get(group, "#EEEEEE")
-    mark.value = WEATHER_GROUP.get(group, ("❓", ""))[0]
+def path_elements(rings):
+    """境界線の点の並びから、キャンバスに描く Path の部品を作る"""
+    elements = []
+    for pts in rings:
+        elements.append(cv.Path.MoveTo(*pts[0]))
+        elements += [cv.Path.LineTo(x, y) for x, y in pts[1:]]
+        elements.append(cv.Path.Close())
+    return elements
+
+
+def fill_paint(color):
+    return ft.Paint(color=color, style=ft.PaintingStyle.FILL)
+
+
+def line_paint(selected=False):
+    if selected:
+        return ft.Paint(color="#E65100", style=ft.PaintingStyle.STROKE, stroke_width=2.5)
+    return ft.Paint(color="#78909C", style=ft.PaintingStyle.STROKE, stroke_width=0.8)
+
+
+def point_in_ring(x, y, pts):
+    """点(x, y)が多角形の中にあるか（レイキャスティング法）"""
+    inside = False
+    j = len(pts) - 1
+    for i in range(len(pts)):
+        xi, yi = pts[i]
+        xj, yj = pts[j]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def find_pref(prefs, x, y):
+    """クリックした位置にある都道府県の地域コードを返す（なければ None）"""
+    for code, info in prefs.items():
+        if any(point_in_ring(x, y, pts) for pts in info["rings"]):
+            return code
+    return None
+
+
+def japan_map(on_pref_click):
+    """都道府県の境界線入りの全国地図を作る"""
+    prefs = {}
+    fills, lines = [], []
+    for p in JAPAN_MAP["prefs"]:
+        rings = [ring_points(r) for r in p["rings"]]
+        fill = cv.Path(elements=path_elements(rings), paint=fill_paint("#EEEEEE"))
+        line = cv.Path(elements=path_elements(rings), paint=line_paint())
+        prefs[p["code"]] = {"name": p["name"], "rings": rings, "fill": fill, "line": line}
+        fills.append(fill)
+        lines.append(line)
+
+    x0, y0, x1, y1 = JAPAN_MAP["okinawa_box"]   # 沖縄は左上の枠に移して描いている
+    box = cv.Rect(x0, y0, x1 - x0, y1 - y0, paint=ft.Paint(color="#90A4AE", style=ft.PaintingStyle.STROKE))
+
+    canvas = cv.Canvas(fills + lines + [box], width=JAPAN_MAP["width"], height=JAPAN_MAP["height"])
+
+    def on_tap(e):
+        code = find_pref(prefs, e.local_position.x, e.local_position.y)
+        if code:
+            on_pref_click(code)
+
+    view = ft.GestureDetector(content=canvas, on_tap_down=on_tap, mouse_cursor=ft.MouseCursor.CLICK)
+    return view, canvas, prefs
+
+
+def map_legend():
+    """地図の色の説明"""
+    items = []
+    for group, color in TILE_COLOR.items():
+        items.append(ft.Container(width=14, height=14, bgcolor=color, border=ft.Border.all(1, "#78909C")))
+        items.append(ft.Text(WEATHER_GROUP[group][1], size=12))
+    return ft.Row(items, spacing=6)
 
 
 def main(page: ft.Page):
@@ -226,16 +247,20 @@ def main(page: ft.Page):
     character, chara_image, chara_speech = character_view()
 
     def highlight(code):
-        """選んでいる県のマスだけ太い枠にする"""
-        for c, (tile, _) in tiles.items():
-            tile.border = ft.Border.all(3 if c == code else 1, "#E65100" if c == code else "#B0BEC5")
+        """選んでいる県の境界線だけ太いオレンジにして、一番上に描く"""
+        for c, info in prefs.items():
+            info["line"].paint = line_paint(selected=(c == code))
+        if code in prefs:
+            line = prefs[code]["line"]
+            canvas.shapes.remove(line)
+            canvas.shapes.insert(-1, line)   # 沖縄の枠の手前に移す
 
-    def on_tile_click(code):
+    def on_pref_click(code):
         dropdown.value = code
         show(code)
 
-    map_view, tiles = japan_map(on_tile_click)
-    map_note = ft.Text("全国の今日の天気（マスをクリックすると週間予報に切り替わります）", size=12)
+    map_view, canvas, prefs = japan_map(on_pref_click)
+    map_note = ft.Text("全国の今日の天気（県をクリックすると週間予報に切り替わります）", size=12)
 
     def show(code):
         status.value = "読み込み中…"
@@ -255,12 +280,11 @@ def main(page: ft.Page):
 
     def load_map():
         """47都道府県の今日の天気をまとめて取得して、地図に色をぬる"""
-        codes = list(tiles.keys())
+        codes = list(prefs.keys())
         with ThreadPoolExecutor(max_workers=8) as pool:   # 8件ずつ同時に取りに行く
             results = list(pool.map(fetch_today_code, codes))
         for code, weather_code in zip(codes, results):
-            tile, mark = tiles[code]
-            paint_tile(tile, mark, weather_code)
+            prefs[code]["fill"].paint = fill_paint(TILE_COLOR.get(weather_code[:1], "#EEEEEE"))
         page.update()
 
     def on_pick(e):
@@ -275,7 +299,7 @@ def main(page: ft.Page):
         on_select=on_pick,
     )
 
-    left = ft.Column([map_note, map_view])
+    left = ft.Column([map_note, map_legend(), map_view])
     right = ft.Column([dropdown, character, status, cards])
     page.add(
         title,
