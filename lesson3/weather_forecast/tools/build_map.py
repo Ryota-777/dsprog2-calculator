@@ -72,6 +72,9 @@ oki = [p for pid, _, ps, _ in prefs if pid == 47 for p in ps]
 ox0, oy0 = to_px(min(p.bounds[0] for p in oki) - 0.3, max(p.bounds[3] for p in oki) + 0.3)
 ox1, oy1 = to_px(max(p.bounds[2] for p in oki) + 0.3, min(p.bounds[1] for p in oki) - 0.3)
 out["okinawa_box"] = [ox0, oy0, ox1, oy1]
+# 画面座標 -> 経度・緯度 に戻すための情報（雨雲レーダーの地図で使う）
+out["proj"] = {"minx": minx, "maxy": maxy, "pad": pad, "cos": COS, "scale": scale,
+               "okinawa_shift": list(OKINAWA_SHIFT)}
 
 json.dump(out, open(OUT, "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
 print(W, H, len(out["prefs"]), sum(len(r) for p in out["prefs"] for r in p["rings"]) // 2, "points")

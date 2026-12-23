@@ -10,6 +10,7 @@ authors = [
 dependencies = [
     "flet>=1.1.4",
     "requests>=2.31",
+    "pillow>=10",
 ]
 
 [dependency-groups]

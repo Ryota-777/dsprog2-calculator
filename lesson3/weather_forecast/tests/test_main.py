@@ -57,3 +57,22 @@ def test_find_pref():
         x, y = p["label"]
         assert main.find_pref(prefs, x, y) == p["code"], p["name"]
     assert main.find_pref(prefs, 5, 5) is None   # 海の上
+
+
+def test_radar_frame(monkeypatch):
+    """雨雲のタイルを重ねて、日本付近の画像（PNG）が作れるか（通信なし）"""
+    import io
+
+    from PIL import Image
+
+    import radar
+
+    def fake_tile(validtime, x, y):
+        return Image.new("RGBA", (256, 256), (255, 40, 0, 255))   # 全部「強い雨」の色
+
+    monkeypatch.setattr(radar, "fetch_tile", fake_tile)
+    base, lines = radar.base_layers(main.JAPAN_MAP)
+    png = radar.radar_frame("20261222071000", base, lines)
+    img = Image.open(io.BytesIO(png))
+    assert img.size == (radar.WIDTH, radar.HEIGHT)
+    assert radar.to_jst_label("20261222071000") == "12/22 16:10"

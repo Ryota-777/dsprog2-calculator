@@ -1,11 +1,14 @@
 import datetime
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import flet as ft
 import flet.canvas as cv
 import requests
+
+import radar
 
 AREA_URL = "https://www.jma.go.jp/bosai/common/const/area.json"
 FORECAST_URL = "https://www.jma.go.jp/bosai/forecast/data/forecast/{code}.json"
@@ -331,18 +334,78 @@ def main(page: ft.Page):
 
     map_loaded = False
 
-    def on_mode_change(e):
-        """「週間予報」と「全国地図モード」を切り替える"""
-        nonlocal map_loaded
-        map_mode = e.control.selected[0] == "map"
-        map_panel.visible = map_mode
-        page.window.width = 1340 if map_mode else 820
+    # ---- 雨雲レーダー ----
+    radar_frames = []            # [(時刻ラベル, PNG), ...] 古い順
+    radar_image = ft.Image(src=radar.base_preview_png(JAPAN_MAP), width=radar.WIDTH, height=radar.HEIGHT)
+    radar_time = ft.Text("", size=18, weight=ft.FontWeight.BOLD)
+    radar_note = ft.Text("", size=12)
+
+    def show_frame(i):
+        label, png = radar_frames[i]
+        radar_image.src = png
+        radar_time.value = f"{label} の雨雲"
+        radar_slider.value = i
         page.update()
-        if map_mode and not map_loaded:   # 地図は初めて開いたときだけ読み込む
+
+    def on_slide(e):
+        if radar_frames:
+            show_frame(int(e.control.value))
+
+    def play():
+        """古い時刻から順にコマ送りする"""
+        for i in range(len(radar_frames)):
+            show_frame(i)
+            time.sleep(0.7)
+
+    def on_play(e):
+        if radar_frames:
+            page.run_thread(play)
+
+    radar_slider = ft.Slider(min=0, max=6, divisions=6, value=6, width=radar.WIDTH - 60, on_change=on_slide)
+    play_button = ft.IconButton(icon=ft.Icons.PLAY_ARROW, tooltip="再生", on_click=on_play)
+    radar_legend = ft.Row(
+        [ft.Text("降水の強さ(mm/h)", size=11)]
+        + [item for color, text in radar.LEGEND for item in (
+            ft.Container(width=12, height=12, bgcolor=color), ft.Text(text, size=11))],
+        spacing=4,
+        wrap=True,
+        width=radar.WIDTH,
+    )
+    radar_panel = ft.Column(
+        [radar_time, radar_note, radar_image, ft.Row([play_button, radar_slider]), radar_legend],
+        visible=False,
+    )
+
+    def load_radar():
+        nonlocal radar_frames
+        radar_note.value = "雨雲の画像を読み込み中…（少し時間がかかります）"
+        page.update()
+        try:
+            radar_frames = radar.load_frames(JAPAN_MAP)
+        except Exception as ex:
+            radar_note.value = f"雨雲の画像を取得できませんでした（{ex}）"
+            page.update()
+            return
+        radar_slider.max = radar_slider.divisions = len(radar_frames) - 1
+        radar_note.value = "直近1時間（10分おき）。スライダーか ▶ で時間を動かせます"
+        show_frame(len(radar_frames) - 1)   # 最新の時刻を表示
+
+    def on_mode_change(e):
+        """「週間予報」「全国地図モード」「雨雲レーダー」を切り替える"""
+        nonlocal map_loaded
+        selected = e.control.selected[0]
+        map_panel.visible = selected == "map"
+        right.visible = selected in ("week", "map")
+        radar_panel.visible = selected == "radar"
+        page.window.width = 1340 if selected == "map" else 820
+        page.update()
+        if selected == "map" and not map_loaded:   # 地図は初めて開いたときだけ読み込む
             map_note.value = "全国の天気を読み込み中…"
             page.update()
             load_map()
             map_loaded = True
+        if selected == "radar":                     # レーダーは開くたびに最新にする
+            load_radar()
 
     def on_pick(e):
         show(e.control.value)
@@ -360,6 +423,7 @@ def main(page: ft.Page):
         segments=[
             ft.Segment(value="week", label=ft.Text("週間予報")),
             ft.Segment(value="map", label=ft.Text("全国地図モード")),
+            ft.Segment(value="radar", label=ft.Text("雨雲レーダー")),
         ],
         selected=["week"],
         on_change=on_mode_change,
@@ -369,7 +433,7 @@ def main(page: ft.Page):
     right = ft.Column([dropdown, character, status, cards])
     page.add(
         ft.Row([title, mode], spacing=30, vertical_alignment=ft.CrossAxisAlignment.CENTER),
-        ft.Row([map_panel, right], vertical_alignment=ft.CrossAxisAlignment.START, spacing=30),
+        ft.Row([map_panel, right, radar_panel], vertical_alignment=ft.CrossAxisAlignment.START, spacing=30),
     )
     show("130000")  # 最初は東京都を表示
 
