@@ -335,60 +335,158 @@ def main(page: ft.Page):
     map_loaded = False
 
     # ---- 雨雲レーダー ----
-    radar_frames = []            # [(時刻ラベル, PNG), ...] 古い順
-    radar_image = ft.Image(src=radar.base_preview_png(JAPAN_MAP), width=radar.WIDTH, height=radar.HEIGHT)
-    radar_time = ft.Text("", size=18, weight=ft.FontWeight.BOLD)
+    rdr = radar.Radar(JAPAN_MAP)
+    RADAR_W = 640
+    RADAR_H = round(radar.HEIGHT * RADAR_W / radar.WIDTH)
+    radar_state = {"index": 0, "playing": False}
+
+    radar_image = ft.Image(src=rdr.preview_png(), width=RADAR_W, height=RADAR_H)
+
+    # 地図の左上：日時（予報のときは「予報」の札も出す）
+    radar_time = ft.Text("", size=18, weight=ft.FontWeight.BOLD, color="#FFFFFF")
+    radar_fcst_tag = ft.Container(
+        content=ft.Text("予報", size=12, weight=ft.FontWeight.BOLD, color="#FFFFFF"),
+        bgcolor="#E65100", padding=ft.Padding.symmetric(horizontal=6, vertical=2),
+        border_radius=4, visible=False,
+    )
+    time_badge = ft.Container(
+        content=ft.Row([radar_time, radar_fcst_tag], spacing=8, tight=True),
+        bgcolor="#DD111111", padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+        border_radius=6, left=10, top=10,
+    )
+
+    # 地図の右下：降水の強さの色の説明
+    legend_box = ft.Container(
+        content=ft.Column(
+            [ft.Text("(mm/h)", size=10, color="#FFFFFF")]
+            + [ft.Row([ft.Container(width=12, height=12, bgcolor=color),
+                       ft.Text(text, size=10, color="#FFFFFF")], spacing=4)
+               for color, text in radar.LEGEND],
+            spacing=2,
+        ),
+        bgcolor="#DD111111", padding=8, border_radius=6, right=10, bottom=10,
+    )
+    radar_view = ft.Stack([radar_image, time_badge, legend_box], width=RADAR_W, height=RADAR_H)
+
     radar_note = ft.Text("", size=12)
+    radar_slider = ft.Slider(min=0, max=1, divisions=1, value=0, width=RADAR_W)
+    slider_marks = ft.Stack(width=RADAR_W, height=16)
+
+    def frame_text(i):
+        f = rdr.frames[i]
+        return radar.short_label(f["validtime"]) + ("（予報）" if f["forecast"] else "")
 
     def show_frame(i):
-        label, png = radar_frames[i]
+        """i番目の時刻の雨雲を表示する"""
+        if not rdr.frames:
+            return
+        i = max(0, min(i, len(rdr.frames) - 1))
+        radar_state["index"] = i
+        png = rdr.png(i)                      # まだなら気象庁から取ってきて作る
+        if radar_state["index"] != i:         # 待っている間に別の時刻が選ばれた
+            return
+        f = rdr.frames[i]
         radar_image.src = png
-        radar_time.value = f"{label} の雨雲"
+        radar_time.value = radar.time_label(f["validtime"])
+        radar_fcst_tag.visible = f["forecast"]
         radar_slider.value = i
+        time_picker.value = str(i)
         page.update()
 
-    def on_slide(e):
-        if radar_frames:
-            show_frame(int(e.control.value))
+    def stop_play():
+        radar_state["playing"] = False
+        play_button.icon = ft.Icons.PLAY_ARROW
+        play_button.tooltip = "再生"
 
-    def play():
-        """古い時刻から順にコマ送りする"""
-        for i in range(len(radar_frames)):
-            show_frame(i)
-            time.sleep(0.7)
+    def play_loop():
+        """動画のように、時刻を進めて最後まで行ったら最初に戻る"""
+        while radar_state["playing"]:
+            nxt = radar_state["index"] + 1
+            show_frame(0 if nxt >= len(rdr.frames) else nxt)
+            time.sleep(0.5)
 
     def on_play(e):
-        if radar_frames:
-            page.run_thread(play)
+        if not rdr.frames:
+            return
+        if radar_state["playing"]:
+            stop_play()
+            page.update()
+        else:
+            radar_state["playing"] = True
+            play_button.icon = ft.Icons.PAUSE
+            play_button.tooltip = "一時停止"
+            page.update()
+            page.run_thread(play_loop)
 
-    radar_slider = ft.Slider(min=0, max=6, divisions=6, value=6, width=radar.WIDTH - 60, on_change=on_slide)
+    def jump(i):
+        stop_play()
+        show_frame(i)
+
+    radar_slider.on_change = lambda e: jump(int(e.control.value))
+    first_button = ft.IconButton(icon=ft.Icons.SKIP_PREVIOUS, tooltip="3時間前",
+                                 on_click=lambda e: jump(0))
+    prev_button = ft.IconButton(icon=ft.Icons.CHEVRON_LEFT, tooltip="5分前",
+                                on_click=lambda e: jump(radar_state["index"] - 1))
     play_button = ft.IconButton(icon=ft.Icons.PLAY_ARROW, tooltip="再生", on_click=on_play)
-    radar_legend = ft.Row(
-        [ft.Text("降水の強さ(mm/h)", size=11)]
-        + [item for color, text in radar.LEGEND for item in (
-            ft.Container(width=12, height=12, bgcolor=color), ft.Text(text, size=11))],
-        spacing=4,
-        wrap=True,
-        width=radar.WIDTH,
-    )
+    next_button = ft.IconButton(icon=ft.Icons.CHEVRON_RIGHT, tooltip="5分後",
+                                on_click=lambda e: jump(radar_state["index"] + 1))
+    now_button = ft.OutlinedButton("現在", icon=ft.Icons.MY_LOCATION,
+                                   on_click=lambda e: jump(rdr.latest_index()))
+    time_picker = ft.Dropdown(label="時刻を選ぶ", width=220, options=[],
+                              on_select=lambda e: jump(int(e.control.value)))
+
     radar_panel = ft.Column(
-        [radar_time, radar_note, radar_image, ft.Row([play_button, radar_slider]), radar_legend],
+        [
+            radar_view,
+            ft.Column([radar_slider, slider_marks], spacing=0),
+            ft.Row([first_button, prev_button, play_button, next_button, now_button, time_picker],
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            radar_note,
+        ],
         visible=False,
     )
 
+    def prefetch():
+        """全部の時刻の画像を先に作っておく（再生がなめらかになる）"""
+        n = len(rdr.frames)
+        order = [rdr.latest_index() - k for k in range(rdr.latest_index() + 1)]
+        order += [i for i in range(n) if i not in order]
+        for k, i in enumerate(order, 1):
+            try:
+                rdr.png(i)
+            except Exception:
+                pass
+            if k % 6 == 0 or k == n:
+                radar_note.value = f"画像を準備中… {k}/{n}" if k < n else \
+                    "過去3時間〜1時間先（5分おき）。スライダー・ボタン・時刻の一覧で時間を選べます"
+                page.update()
+
     def load_radar():
-        nonlocal radar_frames
-        radar_note.value = "雨雲の画像を読み込み中…（少し時間がかかります）"
+        stop_play()
+        radar_note.value = "雨雲の画像を読み込み中…"
         page.update()
         try:
-            radar_frames = radar.load_frames(JAPAN_MAP)
+            rdr.refresh()
+        except Exception as ex:
+            radar_note.value = f"雨雲の時刻を取得できませんでした（{ex}）"
+            page.update()
+            return
+        n = len(rdr.frames)
+        radar_slider.max = radar_slider.divisions = n - 1
+        time_picker.options = [ft.dropdown.Option(key=str(i), text=frame_text(i)) for i in range(n)]
+        latest = rdr.latest_index()
+        slider_marks.controls = [
+            ft.Text("3時間前", size=11, left=0),
+            ft.Text("現在", size=11, weight=ft.FontWeight.BOLD, left=RADAR_W * latest / (n - 1) - 12),
+            ft.Text("1時間後", size=11, right=0),
+        ]
+        try:
+            show_frame(latest)                   # 最新の観測を表示
         except Exception as ex:
             radar_note.value = f"雨雲の画像を取得できませんでした（{ex}）"
             page.update()
             return
-        radar_slider.max = radar_slider.divisions = len(radar_frames) - 1
-        radar_note.value = "直近1時間（10分おき）。スライダーか ▶ で時間を動かせます"
-        show_frame(len(radar_frames) - 1)   # 最新の時刻を表示
+        page.run_thread(prefetch)
 
     def on_mode_change(e):
         """「週間予報」「全国地図モード」「雨雲レーダー」を切り替える"""
@@ -397,6 +495,8 @@ def main(page: ft.Page):
         map_panel.visible = selected == "map"
         right.visible = selected in ("week", "map")
         radar_panel.visible = selected == "radar"
+        if selected != "radar":
+            stop_play()                      # ほかのモードに移ったら再生を止める
         page.window.width = 1340 if selected == "map" else 820
         page.update()
         if selected == "map" and not map_loaded:   # 地図は初めて開いたときだけ読み込む
