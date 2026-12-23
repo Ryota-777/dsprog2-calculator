@@ -1,22 +1,47 @@
-import flet.testing as ftt
+import main
 
 
-async def test_increment(flet_app: ftt.FletTestApp):
-    """Counter sample: tap the FAB and assert the counter goes 0 -> 1.
+class FakeResponse:
+    def __init__(self, data):
+        self._data = data
 
-    The `flet_app` fixture is provided automatically by the flet pytest plugin.
-    Run with `flet test` (or `uv run pytest`) from the project directory.
-    """
-    tester = flet_app.tester
+    def json(self):
+        return self._data
 
-    await tester.pump_and_settle()
+    def raise_for_status(self):
+        pass
 
-    # Initial state
-    assert (await tester.find_by_text("0")).count == 1
 
-    # Tap the increment button (found by its key) and let the UI settle
-    await tester.tap(await tester.find_by_key("increment"))
-    await tester.pump_and_settle()
+def test_fetch_week(monkeypatch):
+    """気象庁APIの週間予報から7日分の天気・気温が取り出せるか"""
+    dates = [f"2026-12-{d:02d}T00:00:00+09:00" for d in range(23, 30)]
+    fake = [
+        {},
+        {
+            "timeSeries": [
+                {
+                    "timeDefines": dates,
+                    "areas": [{
+                        "area": {"name": "東京地方", "code": "130010"},
+                        "weatherCodes": ["100", "201", "300", "400", "212", "110", "101"],
+                        "pops": ["", "10", "80", "20", "30", "40", "50"],
+                    }],
+                },
+                {
+                    "timeDefines": dates,
+                    "areas": [{
+                        "area": {"name": "東京", "code": "44132"},
+                        "tempsMin": ["", "3", "4", "5", "6", "7", "8"],
+                        "tempsMax": ["", "10", "11", "12", "13", "14", "15"],
+                    }],
+                },
+            ]
+        },
+    ]
+    monkeypatch.setattr(main.requests, "get", lambda url, timeout=10: FakeResponse(fake))
 
-    # New state
-    assert (await tester.find_by_text("1")).count == 1
+    days, area_name = main.fetch_week("130000")
+
+    assert area_name == "東京地方"
+    assert len(days) == 7
+    assert days[1] == {"date": "2026-12-24", "code": "201", "pop": "10", "min": "3", "max": "10"}
