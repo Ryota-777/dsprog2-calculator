@@ -1,4 +1,5 @@
 import datetime
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import flet as ft
@@ -40,6 +41,39 @@ CHARACTER = {
     "4": ("sora_snowy.png", "雪だ！あったかくして出かけてね⛄"),
 }
 
+# 全国地図（タイルグリッドマップ）：都道府県 -> (地域コード, 列, 行)
+# 1県を1マスにして、日本の形になるように並べている
+JAPAN_TILES = {
+    "北海道": ("016000", 12, 0),
+    "青森": ("020000", 12, 1),
+    "秋田": ("050000", 11, 2), "岩手": ("030000", 12, 2),
+    "山形": ("060000", 11, 3), "宮城": ("040000", 12, 3),
+    "石川": ("170000", 8, 4), "富山": ("160000", 9, 4), "新潟": ("150000", 10, 4),
+    "福島": ("070000", 11, 4),
+    "福井": ("180000", 7, 5), "岐阜": ("210000", 8, 5), "長野": ("200000", 9, 5),
+    "群馬": ("100000", 10, 5), "栃木": ("090000", 11, 5), "茨城": ("080000", 12, 5),
+    "島根": ("320000", 3, 6), "鳥取": ("310000", 4, 6), "兵庫": ("280000", 5, 6),
+    "京都": ("260000", 6, 6), "滋賀": ("250000", 7, 6), "愛知": ("230000", 8, 6),
+    "山梨": ("190000", 9, 6), "埼玉": ("110000", 10, 6), "東京": ("130000", 11, 6),
+    "千葉": ("120000", 12, 6),
+    "山口": ("350000", 2, 7), "広島": ("340000", 3, 7), "岡山": ("330000", 4, 7),
+    "大阪": ("270000", 5, 7), "奈良": ("290000", 6, 7), "三重": ("240000", 7, 7),
+    "静岡": ("220000", 8, 7), "神奈川": ("140000", 11, 7),
+    "長崎": ("420000", 0, 8), "佐賀": ("410000", 1, 8), "福岡": ("400000", 2, 8),
+    "愛媛": ("380000", 3, 8), "香川": ("370000", 4, 8), "和歌山": ("300000", 5, 8),
+    "熊本": ("430000", 1, 9), "大分": ("440000", 2, 9), "高知": ("390000", 3, 9),
+    "徳島": ("360000", 4, 9),
+    "鹿児島": ("460100", 1, 10), "宮崎": ("450000", 2, 10),
+    "沖縄": ("471000", 0, 11),
+}
+TILE = 46   # マスの大きさ
+GAP = 3     # マスのすき間
+
+# 地図のマスの色（天気コードの1桁目）
+TILE_COLOR = {"1": "#FFE082", "2": "#CFD8DC", "3": "#90CAF9", "4": "#FFFFFF"}
+
+_forecast_cache = {}  # 同じ地域を何度も取りに行かないように覚えておく
+
 
 def fetch_offices():
     """地域リスト（offices: コード -> 地域情報）を取得する"""
@@ -48,11 +82,26 @@ def fetch_offices():
     return res.json()["offices"]
 
 
+def fetch_forecast(code):
+    """指定した地域コードの予報データ（JSON）を取得する"""
+    if code not in _forecast_cache:
+        res = requests.get(FORECAST_URL.format(code=code), timeout=10)
+        res.raise_for_status()
+        _forecast_cache[code] = res.json()
+    return _forecast_cache[code]
+
+
+def fetch_today_code(code):
+    """今日の天気コードを取得する（[0] が今日・明日などの短期予報）"""
+    try:
+        return fetch_forecast(code)[0]["timeSeries"][0]["areas"][0]["weatherCodes"][0]
+    except Exception:
+        return ""
+
+
 def fetch_week(code):
     """指定した地域コードの7日間の天気予報を取得する"""
-    res = requests.get(FORECAST_URL.format(code=code), timeout=10)
-    res.raise_for_status()
-    data = res.json()
+    data = fetch_forecast(code)
 
     week = data[1]["timeSeries"]          # [1] が週間予報
     dates = week[0]["timeDefines"]
@@ -124,17 +173,69 @@ def update_character(image, speech, weather_code):
     speech.value = f"そらまる「{message}」"
 
 
+def japan_map(on_tile_click):
+    """全国地図（都道府県のマスを並べたもの）を作る"""
+    tiles = {}
+    for name, (code, col, row) in JAPAN_TILES.items():
+        mark = ft.Text("…", size=14)
+        tile = ft.Container(
+            content=ft.Column(
+                [ft.Text(name, size=10, weight=ft.FontWeight.BOLD), mark],
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=0,
+            ),
+            left=col * (TILE + GAP),
+            top=row * (TILE + GAP),
+            width=TILE,
+            height=TILE,
+            border_radius=6,
+            bgcolor="#EEEEEE",
+            border=ft.Border.all(1, "#B0BEC5"),
+            tooltip=name,
+            on_click=lambda e, c=code: on_tile_click(c),
+        )
+        tiles[code] = (tile, mark)
+    stack = ft.Stack(
+        [tile for tile, _ in tiles.values()],
+        width=13 * (TILE + GAP),
+        height=12 * (TILE + GAP),
+    )
+    return stack, tiles
+
+
+def paint_tile(tile, mark, weather_code):
+    """地図のマスを、今日の天気の色とアイコンにする"""
+    group = weather_code[:1]
+    tile.bgcolor = TILE_COLOR.get(group, "#EEEEEE")
+    mark.value = WEATHER_GROUP.get(group, ("❓", ""))[0]
+
+
 def main(page: ft.Page):
     page.title = "天気予報アプリ"
     page.padding = 20
     page.scroll = ft.ScrollMode.AUTO
+    page.window.width = 1300
+    page.window.height = 900
 
     offices = fetch_offices()
 
     title = ft.Text("週間天気予報", size=26, weight=ft.FontWeight.BOLD)
     status = ft.Text("")
-    cards = ft.Row(wrap=True, spacing=10, run_spacing=10)
+    cards = ft.Row(wrap=True, spacing=10, run_spacing=10, width=600)
     character, chara_image, chara_speech = character_view()
+
+    def highlight(code):
+        """選んでいる県のマスだけ太い枠にする"""
+        for c, (tile, _) in tiles.items():
+            tile.border = ft.Border.all(3 if c == code else 1, "#E65100" if c == code else "#B0BEC5")
+
+    def on_tile_click(code):
+        dropdown.value = code
+        show(code)
+
+    map_view, tiles = japan_map(on_tile_click)
+    map_note = ft.Text("全国の今日の天気（マスをクリックすると週間予報に切り替わります）", size=12)
 
     def show(code):
         status.value = "読み込み中…"
@@ -149,6 +250,17 @@ def main(page: ft.Page):
         status.value = f"{offices[code]['name']}（{area_name}）の7日間の天気"
         cards.controls = [day_card(day) for day in days]
         update_character(chara_image, chara_speech, days[0]["code"])  # 今日の天気
+        highlight(code)
+        page.update()
+
+    def load_map():
+        """47都道府県の今日の天気をまとめて取得して、地図に色をぬる"""
+        codes = list(tiles.keys())
+        with ThreadPoolExecutor(max_workers=8) as pool:   # 8件ずつ同時に取りに行く
+            results = list(pool.map(fetch_today_code, codes))
+        for code, weather_code in zip(codes, results):
+            tile, mark = tiles[code]
+            paint_tile(tile, mark, weather_code)
         page.update()
 
     def on_pick(e):
@@ -163,8 +275,14 @@ def main(page: ft.Page):
         on_select=on_pick,
     )
 
-    page.add(title, dropdown, character, status, cards)
+    left = ft.Column([map_note, map_view])
+    right = ft.Column([dropdown, character, status, cards])
+    page.add(
+        title,
+        ft.Row([left, right], vertical_alignment=ft.CrossAxisAlignment.START, spacing=30),
+    )
     show("130000")  # 最初は東京都を表示
+    load_map()
 
 
 if __name__ == "__main__":
